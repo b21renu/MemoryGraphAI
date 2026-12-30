@@ -1,6 +1,6 @@
 import streamlit as st
 import os
-import shutil
+import tempfile
 import time
 import pandas as pd
 
@@ -63,19 +63,17 @@ with st.sidebar:
 
         with st.status("Pipeline Processing...", expanded=True) as status:
 
-            if os.path.exists("data"):
-                shutil.rmtree("data")
+            # Work in a temporary folder so no project files are touched
+            with tempfile.TemporaryDirectory() as upload_dir:
+                for f in uploaded_files:
+                    path = os.path.join(upload_dir, os.path.basename(f.name))
+                    with open(path, "wb") as b:
+                        b.write(f.getvalue())
 
-            os.makedirs("data", exist_ok=True)
-
-            for f in uploaded_files:
-                with open(os.path.join("data", f.name), "wb") as b:
-                    b.write(f.read())
-
-            # Ingestion
-            t0 = time.time()
-            docs = tools["ingestor"].process_folder("./data")
-            ingest_time = time.time() - t0
+                # Ingestion
+                t0 = time.time()
+                docs = tools["ingestor"].process_folder(upload_dir)
+                ingest_time = time.time() - t0
 
             # Extraction
             t1 = time.time()

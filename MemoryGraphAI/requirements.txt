@@ -6,7 +6,7 @@ langchain
 langchain-core
 langchain-text-splitters
 tiktoken
-numpy==1.26.4
+numpy>=2.0
 h5py
 spacy
 streamlit

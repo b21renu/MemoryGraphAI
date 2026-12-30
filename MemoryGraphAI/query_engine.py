@@ -20,7 +20,7 @@ class GraphQueryEngine:
         # 3. Initialize LLM (8b-instant for speed and limits)
         self.llm = ChatGroq(
             temperature=0,
-            model_name="llama-3.1-8b-instant",
+            model_name="openai/gpt-oss-20b",
             groq_api_key=os.getenv("GROQ_API_KEY")
         )
 
@@ -33,19 +33,23 @@ class GraphQueryEngine:
         search_query = """
         CALL db.index.vector.queryNodes('entity_embeddings', $k, $embedding)
         YIELD node, score
-        OPTIONAL MATCH (node)-[r]-(neighbor)
-        RETURN node.name AS source, type(r) AS relationship, neighbor.name AS target
+        OPTIONAL MATCH (node)-[r]-()
+        WITH r, CASE WHEN r IS NULL THEN node.name END AS lone, max(score) AS score
+        RETURN lone, startNode(r).name AS source, r.type AS relationship,
+               endNode(r).name AS target
+        ORDER BY score DESC
         LIMIT 15
         """
         context_parts = []
         with self.driver.session() as session:
             result = session.run(search_query, k=top_k, embedding=query_embedding)
             for record in result:
-                if record['relationship']: 
+                if record['relationship']:
                     context_parts.append(f"({record['source']}) -[{record['relationship']}]-> ({record['target']})")
-                else: 
-                    context_parts.append(f"Entity found: {record['source']}")
-        return "\n".join(list(set(context_parts)))
+                else:
+                    context_parts.append(f"Entity found: {record['lone']}")
+        # Remove duplicates but keep the most relevant facts first
+        return "\n".join(dict.fromkeys(context_parts))
 
     def get_visualization_data(self, user_query: str, top_k=5):
         """Fetches nodes and edges specifically for the visual graph."""
@@ -53,8 +57,10 @@ class GraphQueryEngine:
         search_query = """
         CALL db.index.vector.queryNodes('entity_embeddings', $k, $embedding)
         YIELD node, score
-        MATCH (node)-[r]-(neighbor)
-        RETURN node.name AS source, type(r) AS rel, neighbor.name AS target
+        MATCH (node)-[r]-()
+        WITH r, max(score) AS score
+        RETURN startNode(r).name AS source, r.type AS rel, endNode(r).name AS target
+        ORDER BY score DESC
         LIMIT 25
         """
         nodes = set()
@@ -105,17 +111,13 @@ class GraphQueryEngine:
         prompt = f"""
         You are a Knowledge Graph Question Answering system.
 
-        Strict Instructions:
-        1. Answer the question using ONLY the concepts present in the Graph Context.
-        2. Do NOT infer, guess, or assume relationships that are not explicitly present.
-        4. If the answer cannot be derived from the Graph Context, reply exactly:
+        Instructions:
+        1. Answer using ONLY the facts in the Graph Context. Do not add outside knowledge.
+        2. Each fact reads (subject) -[RELATION]-> (object). Keep that direction.
+        3. If the context does not answer the question, reply exactly:
         "The answer is not present in the knowledge graph."
-        5. Provide a clear and structured explanation using multiple sentences.
-        6. If definitions or descriptions appear in the Graph Context, include them in the answer.
-        7. Do NOT say phrases like "we can infer", "it suggests", or "it is likely".
-        8. Explain concepts clearly instead of repeating the same relationship.
-        - Also please suggest follow up questions 1 or 2 which are relevant not just how this is related and stuff.
-        9. Do not mention the relationship the arrow and stuff in the answer , please add some of your knowledge to it and make it structured
+        4. Write clear, natural sentences without showing the arrow notation.
+        5. After an answer, suggest 1 or 2 relevant follow-up questions.
 
         Graph Context:
         {graph_context}
@@ -123,7 +125,7 @@ class GraphQueryEngine:
         Question:
         {question}
 
-        Answer based ONLY on the graph context:
+        Answer:
         """
         try:
             response = self.llm.invoke(prompt)
